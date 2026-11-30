@@ -1,0 +1,38 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #f4f2ec;
+  --ink: #0f172a;
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Noto Sans", "Noto Sans Devanagari", "Noto Sans Gurmukhi", "Kohinoor Devanagari", "Gurmukhi MN", sans-serif;
+  font-size: 17px;
+}
+
+body.large-text { font-size: 20px; }
+body.high-contrast { --bg: #ffffff; --ink: #000000; }
+body.high-contrast .muted { color: #1f2937 !important; }
+
+@keyframes ring {
+  0% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.55); }
+  100% { box-shadow: 0 0 0 22px rgba(245, 158, 11, 0); }
+}
+.mic-listening { animation: ring 1.1s ease-out infinite; }
+
+@keyframes bar {
+  0%, 100% { transform: scaleY(0.35); }
+  50% { transform: scaleY(1); }
+}
+.wave span { display: inline-block; width: 4px; height: 18px; margin: 0 1.5px; border-radius: 2px; background: currentColor; animation: bar 0.9s ease-in-out infinite; }
+.wave span:nth-child(2) { animation-delay: 0.15s; }
+.wave span:nth-child(3) { animation-delay: 0.3s; }
+.wave span:nth-child(4) { animation-delay: 0.45s; }
+
+@media (prefers-reduced-motion: reduce) {
+  .mic-listening, .wave span { animation: none; }
+}
+
+:focus-visible { outline: 3px solid #f59e0b; outline-offset: 2px; }
