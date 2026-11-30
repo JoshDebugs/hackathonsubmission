@@ -7,20 +7,24 @@ import { Card, addMonths, daysInMonth, parseISO, todayISO } from "./shared";
 
 export const LLM_PROVIDER = "Gemini";
 const apiKey = () => process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "";
-const CONFIGURED_MODEL = process.env.GEMINI_MODEL || "gemini-flash-latest";
-const FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-flash-lite-latest"]; // used if the configured model isn't available
+const CONFIGURED_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+const FALLBACK_MODELS = ["gemini-flash-latest", "gemini-flash-lite-latest"]; // tried when a model is missing or overloaded
+const TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS || 4500); // voice UX: never keep the customer waiting long
+const COOLDOWN_MS = 45_000; // after Gemini fails, answer from the rule engine instantly for a while
 /** primary = Gemini routes every request, rule engine cross-checks it; fallback = rules first, Gemini only for what rules can't parse */
 export const AI_MODE: "primary" | "fallback" = process.env.BANKVOICE_AI_MODE === "fallback" ? "fallback" : "primary";
 
-const g = globalThis as unknown as { __bvGemini?: { rejectedKey?: string; model?: string; lastError?: string } };
+const g = globalThis as unknown as { __bvGemini?: { rejectedKey?: string; model?: string; lastError?: string; coolUntil?: number } };
 const st = () => (g.__bvGemini ??= {});
 const keyRejected = () => !!apiKey() && st().rejectedKey === apiKey(); // a new key in .env.local is retried automatically
+const coolingDown = () => !!st().coolUntil && Date.now() < st().coolUntil!;
 
 export const activeModel = () => st().model || CONFIGURED_MODEL;
-export const llmEnabled = () => !!apiKey() && process.env.BANKVOICE_DISABLE_LLM !== "1" && !keyRejected();
+export const llmEnabled = () => !!apiKey() && process.env.BANKVOICE_DISABLE_LLM !== "1" && !keyRejected() && !coolingDown();
 export function llmStatus() {
   if (!apiKey()) return "no GEMINI_API_KEY — offline rule engine";
   if (keyRejected()) return "Gemini key rejected — offline rule engine";
+  if (coolingDown()) return "Gemini busy — rule engine answering, retrying shortly";
   return AI_MODE === "primary" ? "Gemini first, rule engine cross-check" : "rules first, Gemini for the rest";
 }
 
@@ -78,8 +82,22 @@ export async function llmUnderstand(
 
   const models = [...new Set([activeModel(), CONFIGURED_MODEL, ...FALLBACK_MODELS])];
   const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), 9000);
+  const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
   try {
+    const result = await tryModels(models, system, text, beneficiaries, today, ac.signal);
+    st().coolUntil = undefined;
+    return result;
+  } catch (err) {
+    const timedOut = (err as Error).name === "AbortError";
+    if (!keyRejected()) st().coolUntil = Date.now() + COOLDOWN_MS;
+    throw timedOut ? new Error(`Gemini took longer than ${TIMEOUT_MS} ms`) : err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function tryModels(models: string[], system: string, text: string, beneficiaries: { id: string }[], today: string, signal: AbortSignal): Promise<NluResult | null> {
+  {
     for (const model of models) {
       const legacy = /gemini-(1\.|2\.)/.test(model);
       const body = {
@@ -96,10 +114,13 @@ export async function llmUnderstand(
         method: "POST",
         headers: { "content-type": "application/json", "x-goog-api-key": apiKey() },
         body: JSON.stringify(body),
-        signal: ac.signal,
+        signal,
       });
-      if (res.status === 404) { st().lastError = `model ${model} not found`; continue; }
       const raw = await res.text();
+      if (res.status === 404 || res.status === 429 || res.status >= 500) {
+        st().lastError = `${model}: ${res.status} ${errorMessage(raw)}`; // missing or overloaded → try the next model
+        continue;
+      }
       if (!res.ok) {
         if (/API_KEY_INVALID|API key not valid|PERMISSION_DENIED|SERVICE_DISABLED|API_KEY_SERVICE_BLOCKED/i.test(raw)) st().rejectedKey = apiKey();
         st().lastError = `${res.status}: ${errorMessage(raw)}`;
@@ -112,9 +133,7 @@ export async function llmUnderstand(
       if (!call?.args) return null;
       return toNlu(call.args, beneficiaries, today);
     }
-    throw new Error(`No Gemini model available (${st().lastError ?? "unknown"}). Set GEMINI_MODEL in .env.local.`);
-  } finally {
-    clearTimeout(timer);
+    throw new Error(`No Gemini model available right now (${st().lastError ?? "unknown"})`);
   }
 }
 
